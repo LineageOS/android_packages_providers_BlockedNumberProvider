@@ -43,6 +43,7 @@ import android.os.UserHandle;
 import android.os.UserManager;
 import android.provider.BlockedNumberContract;
 import android.provider.BlockedNumberContract.SystemContract;
+import android.provider.Flags;
 import android.telecom.TelecomManager;
 import android.telephony.CarrierConfigManager;
 import android.telephony.TelephonyManager;
@@ -81,6 +82,22 @@ public class BlockedNumberProvider extends ContentProvider {
     @VisibleForTesting
     static boolean ALLOW_SELF_CALL = true;
 
+    private static final String EXACT_MATCH_SQL =
+            "(" + BlockedNumberContract.BlockedNumbers.COLUMN_MATCH_TYPE + "="
+                    + BlockedNumberContract.BlockedNumbers.MATCH_TYPE_EXACT
+                    + " AND (" + BlockedNumberContract.BlockedNumbers.COLUMN_ORIGINAL_NUMBER + "=?1"
+                    + " OR (?2 != '' AND "
+                    + BlockedNumberContract.BlockedNumbers.COLUMN_E164_NUMBER + "=?2)))";
+
+    private static final String PREFIX_MATCH_SQL =
+            "(" + BlockedNumberContract.BlockedNumbers.COLUMN_MATCH_TYPE + "="
+                    + BlockedNumberContract.BlockedNumbers.MATCH_TYPE_PREFIX
+                    + " AND (?1 LIKE " + BlockedNumberContract.BlockedNumbers.COLUMN_ORIGINAL_NUMBER
+                    + " || '%'"
+                    + " OR (?2 != '' AND " + BlockedNumberContract.BlockedNumbers.COLUMN_E164_NUMBER
+                    + " != '' AND ?2 LIKE "
+                    + BlockedNumberContract.BlockedNumbers.COLUMN_E164_NUMBER + " || '%')))";
+
     static {
         sUriMatcher = new UriMatcher(0);
         sUriMatcher.addURI(BlockedNumberContract.AUTHORITY, "blocked", BLOCKED_LIST);
@@ -91,6 +108,7 @@ public class BlockedNumberProvider extends ContentProvider {
             .add(BlockedNumberContract.BlockedNumbers.COLUMN_ID)
             .add(BlockedNumberContract.BlockedNumbers.COLUMN_ORIGINAL_NUMBER)
             .add(BlockedNumberContract.BlockedNumbers.COLUMN_E164_NUMBER)
+            .add(BlockedNumberContract.BlockedNumbers.COLUMN_MATCH_TYPE)
             .build();
 
     private static final String ID_SELECTION =
@@ -163,6 +181,11 @@ public class BlockedNumberProvider extends ContentProvider {
         final String e164Number = Utils.getE164Number(getContext(), phoneNumber,
                 cv.getAsString(BlockedNumberContract.BlockedNumbers.COLUMN_E164_NUMBER));
         cv.put(BlockedNumberContract.BlockedNumbers.COLUMN_E164_NUMBER, e164Number);
+
+        if (!Flags.prefixPhoneNumberBlocking()) {
+            cv.put(BlockedNumberContract.BlockedNumbers.COLUMN_MATCH_TYPE,
+                    BlockedNumberContract.BlockedNumbers.MATCH_TYPE_EXACT);
+        }
 
         if (DEBUG) {
             Log.d(TAG, String.format("inserted blocked number: %s", cv));
@@ -435,16 +458,25 @@ public class BlockedNumberProvider extends ContentProvider {
 
         final String inE164 = Utils.getE164Number(getContext(), phoneNumber, null); // may be empty.
 
-        final Cursor c = mDbHelper.getReadableDatabase().rawQuery(
-                "SELECT " +
-                BlockedNumberContract.BlockedNumbers.COLUMN_ORIGINAL_NUMBER + "," +
-                BlockedNumberContract.BlockedNumbers.COLUMN_E164_NUMBER +
-                " FROM " + BlockedNumberDatabaseHelper.Tables.BLOCKED_NUMBERS +
-                " WHERE " + BlockedNumberContract.BlockedNumbers.COLUMN_ORIGINAL_NUMBER + "=?1" +
-                " OR (?2 != '' AND " +
-                        BlockedNumberContract.BlockedNumbers.COLUMN_E164_NUMBER + "=?2)",
-                new String[] {phoneNumber, inE164}
-                );
+        final String query;
+        if (Flags.prefixPhoneNumberBlocking()) {
+            query = "SELECT " +
+                    BlockedNumberContract.BlockedNumbers.COLUMN_ORIGINAL_NUMBER + "," +
+                    BlockedNumberContract.BlockedNumbers.COLUMN_E164_NUMBER +
+                    " FROM " + BlockedNumberDatabaseHelper.Tables.BLOCKED_NUMBERS +
+                    " WHERE " + EXACT_MATCH_SQL + " OR " + PREFIX_MATCH_SQL;
+        } else {
+            query = "SELECT " +
+                    BlockedNumberContract.BlockedNumbers.COLUMN_ORIGINAL_NUMBER + "," +
+                    BlockedNumberContract.BlockedNumbers.COLUMN_E164_NUMBER +
+                    " FROM " + BlockedNumberDatabaseHelper.Tables.BLOCKED_NUMBERS +
+                    " WHERE " +
+                    BlockedNumberContract.BlockedNumbers.COLUMN_ORIGINAL_NUMBER + "=?1" +
+                    " OR (?2 != '' AND " +
+                            BlockedNumberContract.BlockedNumbers.COLUMN_E164_NUMBER + "=?2)";
+        }
+        final Cursor c = mDbHelper.getReadableDatabase().rawQuery(query,
+                new String[] {phoneNumber, inE164});
         try {
             while (c.moveToNext()) {
                 final String original = c.getString(0);
@@ -469,16 +501,9 @@ public class BlockedNumberProvider extends ContentProvider {
     private boolean canCurrentUserBlockUsers() {
         int currentUserId = getContext().getUserId();
 
-        if (!android.multiuser.Flags.allowMainUserToAccessBlockedNumberProvider()) {
-            UserManager userManager = getContext().getSystemService(UserManager.class);
-            // Allow USER_SYSTEM and managed profile to block users
-            return (currentUserId == UserHandle.USER_SYSTEM ||
-                (userManager != null && userManager.isManagedProfile(currentUserId)));
-        } else {
-            // Allow SYSTEM user and users with messaging support to block users
-            return (currentUserId == UserHandle.USER_SYSTEM
+        // Allow SYSTEM user and users with messaging support to block users
+        return (currentUserId == UserHandle.USER_SYSTEM
                 || isMainUserOrManagedProfile(currentUserId));
-        }
     }
 
     private boolean isMainUserOrManagedProfile(int currentUserId) {
@@ -663,8 +688,16 @@ public class BlockedNumberProvider extends ContentProvider {
                 return true;
             }
             final AppOpsManager appOps = getContext().getSystemService(AppOpsManager.class);
+            final int callingUid = Binder.getCallingUid();
+            // 1. Get caller's app identity (independent of profile)
+            final int appId = UserHandle.getAppId(callingUid);
+            // 2. Get the target profile we are protecting
+            final int providerUserId = getContext().getUserId();
+            // 3. Map the caller to the target profile
+            final int appUid = UserHandle.getUid(providerUserId, appId);
+            // 4. Check privilege in the target profile
             if (appOps.noteOp(AppOpsManager.OP_WRITE_SMS,
-                    Binder.getCallingUid(), callingPackage) == AppOpsManager.MODE_ALLOWED) {
+                    appUid, callingPackage) == AppOpsManager.MODE_ALLOWED) {
                 return true;
             }
 

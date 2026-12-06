@@ -24,7 +24,7 @@ import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.util.Preconditions;
 
 public class BlockedNumberDatabaseHelper {
-    private static final int DATABASE_VERSION = 2;
+    private static final int DATABASE_VERSION = 3;
 
     private static final String DATABASE_NAME = "blockednumbers.db";
 
@@ -58,6 +58,10 @@ public class BlockedNumberDatabaseHelper {
             if (oldVersion < 2) {
                 db.execSQL("DROP TABLE IF EXISTS blocked");
                 createTables(db);
+                oldVersion = newVersion;
+            }
+            if (oldVersion < 3) {
+                upgradeToVersion3(db);
             }
         }
 
@@ -65,7 +69,8 @@ public class BlockedNumberDatabaseHelper {
             db.execSQL("CREATE TABLE " + Tables.BLOCKED_NUMBERS + " (" +
                     BlockedNumbers.COLUMN_ID + " INTEGER PRIMARY KEY AUTOINCREMENT," +
                     BlockedNumbers.COLUMN_ORIGINAL_NUMBER + " TEXT NOT NULL UNIQUE," +
-                    BlockedNumbers.COLUMN_E164_NUMBER + " TEXT" +
+                    BlockedNumbers.COLUMN_E164_NUMBER + " TEXT," +
+                    BlockedNumbers.COLUMN_MATCH_TYPE + " INTEGER NOT NULL DEFAULT 0" +
                     ")");
 
             db.execSQL("CREATE INDEX blocked_number_idx_original ON " + Tables.BLOCKED_NUMBERS +
@@ -73,6 +78,12 @@ public class BlockedNumberDatabaseHelper {
             db.execSQL("CREATE INDEX blocked_number_idx_e164 ON " + Tables.BLOCKED_NUMBERS + " (" +
                     BlockedNumbers.COLUMN_E164_NUMBER +
                     ");");
+        }
+
+        private void upgradeToVersion3(SQLiteDatabase db) {
+            db.execSQL("ALTER TABLE " + Tables.BLOCKED_NUMBERS +
+                    " ADD COLUMN " + BlockedNumbers.COLUMN_MATCH_TYPE +
+                    " INTEGER NOT NULL DEFAULT 0");
         }
     }
 

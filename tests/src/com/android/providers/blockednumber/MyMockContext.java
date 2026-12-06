@@ -107,6 +107,11 @@ public class MyMockContext extends MockContext {
     }
 
     @Override
+    public int checkCallingOrSelfPermission(String permission) {
+        return checkCallingPermission(permission);
+    }
+
+    @Override
     public SharedPreferences getSharedPreferences(String name, int mode) {
         return mRealTestContext.getSharedPreferences(name, mode);
     }
